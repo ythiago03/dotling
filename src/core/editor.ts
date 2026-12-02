@@ -1,3 +1,4 @@
+import { brushStamp } from './brush';
 import { hexToRgba, rgbaToHex } from './color';
 import {
   addLayerCommand,
@@ -15,14 +16,21 @@ import { History, type Command } from './history';
 import { createLayer, getPixel, pixelOffset, type Layer, type Rgba } from './layer';
 import { floodRegion } from './tools/fill';
 
-export type ToolId = 'pencil' | 'eraser' | 'eyedropper' | 'fill' | 'line' | 'rect';
+export type ToolId = 'pencil' | 'eraser' | 'eyedropper' | 'fill' | 'line' | 'rect' | 'hand';
+
+export interface ToolOptions {
+  /** Lado do pincel quadrado, em pixels. */
+  size: number;
+}
+
+const DEFAULT_OPTIONS: ToolOptions = { size: 1 };
 
 const TRANSPARENT: Rgba = [0, 0, 0, 0];
 const SHAPES = { line: bresenhamLine, rect: rectOutline };
 
 type Stroke =
-  | { kind: 'free'; recorder: PixelRecorder; color: Rgba; last: Point }
-  | { kind: 'shape'; shape: 'line' | 'rect'; color: Rgba; start: Point };
+  | { kind: 'free'; recorder: PixelRecorder; color: Rgba; last: Point; options: ToolOptions }
+  | { kind: 'shape'; shape: 'line' | 'rect'; color: Rgba; start: Point; options: ToolOptions };
 
 export class Editor {
   /** Muda a cada atualização visível (inclusive no meio de um traço). */
@@ -54,16 +62,22 @@ export class Editor {
   }
 
   /** Inicia uma ferramenta. Devolve false se a camada ativa está oculta. */
-  pointerDown(point: Point, tool: ToolId, hex: string): boolean {
+  pointerDown(
+    point: Point,
+    tool: ToolId,
+    hex: string,
+    partial: Partial<ToolOptions> = {},
+  ): boolean {
     this.finishPending();
-    if (tool === 'eyedropper') return true;
+    if (tool === 'eyedropper' || tool === 'hand') return true;
+    const options = { ...DEFAULT_OPTIONS, ...partial };
     const layer = this.activeLayer;
     if (!layer.visible) return false;
     const color = hexToRgba(hex);
 
     if (tool === 'line' || tool === 'rect') {
-      this.stroke = { kind: 'shape', shape: tool, color, start: point };
-      this.preview = { points: SHAPES[tool](point, point), color };
+      this.stroke = { kind: 'shape', shape: tool, color, start: point, options };
+      this.preview = { points: this.cover(SHAPES[tool](point, point), options), color };
       this.notify();
       return true;
     }
@@ -78,8 +92,8 @@ export class Editor {
     }
 
     const paint = tool === 'eraser' ? TRANSPARENT : color;
-    this.stroke = { kind: 'free', recorder, color: paint, last: point };
-    this.paintPoints(recorder, [point], paint);
+    this.stroke = { kind: 'free', recorder, color: paint, last: point, options };
+    this.paintPoints(recorder, this.cover([point], options), paint);
     this.notify();
     return true;
   }
@@ -88,10 +102,12 @@ export class Editor {
     const stroke = this.stroke;
     if (!stroke) return;
     if (stroke.kind === 'shape') {
-      this.preview = { points: SHAPES[stroke.shape](stroke.start, point), color: stroke.color };
+      const outline = SHAPES[stroke.shape](stroke.start, point);
+      this.preview = { points: this.cover(outline, stroke.options), color: stroke.color };
     } else {
       if (point.x === stroke.last.x && point.y === stroke.last.y) return;
-      this.paintPoints(stroke.recorder, bresenhamLine(stroke.last, point), stroke.color);
+      const path = bresenhamLine(stroke.last, point);
+      this.paintPoints(stroke.recorder, this.cover(path, stroke.options), stroke.color);
       stroke.last = point;
     }
     this.notify();
@@ -211,6 +227,17 @@ export class Editor {
 
   private indexOf(id: string): number {
     return this.doc.layers.findIndex((l) => l.id === id);
+  }
+
+  /** Pixels do canvas atingidos ao passar o pincel pelos pontos, sem repetição. */
+  private cover(points: Point[], { size }: ToolOptions): Point[] {
+    const covered = new Map<number, Point>();
+    for (const point of points) {
+      for (const p of brushStamp(point, size)) {
+        if (inBounds(p)) covered.set(pixelOffset(p.x, p.y), p);
+      }
+    }
+    return [...covered.values()];
   }
 
   private paintPoints(recorder: PixelRecorder, points: Point[], color: Rgba): void {

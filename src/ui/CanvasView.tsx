@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { compositeLayers } from '../core/composite';
-import type { Editor } from '../core/editor';
+import { brushStamp } from '../core/brush';
+import type { Editor, ToolId } from '../core/editor';
 import { screenToCell, type Point } from '../core/geometry';
 import { SIZE } from '../core/layer';
 import { useUi } from './store';
 
 type Drag = { kind: 'pan'; last: Point } | { kind: 'tool' } | { kind: 'pick' } | null;
+
+/** Ferramentas que pintam com o pincel e por isso mostram o contorno sob o cursor. */
+export const BRUSH_TOOLS: readonly ToolId[] = ['pencil', 'eraser', 'line', 'rect'];
 
 interface Props {
   editor: Editor;
@@ -16,7 +20,11 @@ interface Props {
 export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<Drag>(null);
+  /** Célula sob o cursor; fica fora do estado do React porque muda a cada movimento. */
+  const hover = useRef<Point | null>(null);
+  const redraw = useRef(() => {});
   const [panning, setPanning] = useState(false);
+  const tool = useUi((s) => s.tool);
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -29,7 +37,7 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
 
     const draw = () => {
       frame = 0;
-      const { view, grid, stage } = useUi.getState();
+      const { view, grid, stage, tool, brushSize } = useUi.getState();
       const { zoom, pan } = view;
       const dpr = window.devicePixelRatio || 1;
       const width = Math.round(stage.width * dpr);
@@ -71,8 +79,22 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
           ctx.fillRect(pan.x, pan.y + i * zoom, side, 1);
         }
       }
+
+      // Contorno do pincel: traço escuro por fora e claro por dentro, visível em qualquer cor.
+      if (hover.current && BRUSH_TOOLS.includes(tool)) {
+        const corner = brushStamp(hover.current, brushSize)[0];
+        const x = pan.x + corner.x * zoom;
+        const y = pan.y + corner.y * zoom;
+        const length = brushSize * zoom;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#1e1a3c';
+        ctx.strokeRect(x - 0.5, y - 0.5, length + 1, length + 1);
+        ctx.strokeStyle = '#ffffff';
+        ctx.strokeRect(x + 0.5, y + 0.5, length - 1, length - 1);
+      }
     };
     const schedule = () => void (frame ||= requestAnimationFrame(draw));
+    redraw.current = schedule;
 
     const unsubscribeEditor = editor.subscribe(schedule);
     const unsubscribeUi = useUi.subscribe(schedule);
@@ -130,21 +152,29 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
     // Tira o foco de campos de texto para o nome ser gravado e os atalhos voltarem.
     (document.activeElement as HTMLElement | null)?.blur();
     event.currentTarget.setPointerCapture(event.pointerId);
-    const { tool, color } = useUi.getState();
-    if (event.button === 1 || spaceHeld) {
+    const { tool, color, brushSize } = useUi.getState();
+    if (event.button === 1 || spaceHeld || tool === 'hand') {
       drag.current = { kind: 'pan', last: local(event) };
       setPanning(true);
     } else if (tool === 'eyedropper') {
       drag.current = { kind: 'pick' };
       pick(cell(event));
-    } else if (editor.pointerDown(cell(event), tool, color)) {
+    } else if (editor.pointerDown(cell(event), tool, color, { size: brushSize })) {
       drag.current = { kind: 'tool' };
     } else {
       onBlocked();
     }
   }
 
+  function track(next: Point | null) {
+    const last = hover.current;
+    if (last?.x === next?.x && last?.y === next?.y) return;
+    hover.current = next;
+    redraw.current();
+  }
+
   function onPointerMove(event: React.PointerEvent) {
+    track(cell(event));
     const current = drag.current;
     if (!current) return;
     if (current.kind === 'pan') {
@@ -167,10 +197,13 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
   return (
     <canvas
       ref={canvasRef}
-      className={panning ? 'surface panning' : spaceHeld ? 'surface can-pan' : 'surface'}
+      className={
+        panning ? 'surface panning' : spaceHeld || tool === 'hand' ? 'surface can-pan' : 'surface'
+      }
       aria-label={`Área de desenho de ${SIZE} por ${SIZE} pixels`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
+      onPointerLeave={() => track(null)}
       onPointerUp={end}
       onPointerCancel={end}
       onLostPointerCapture={end}

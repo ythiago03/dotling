@@ -9,6 +9,7 @@ export const TOOLS: { id: ToolId; label: string; key: string }[] = [
   { id: 'fill', label: 'Balde', key: 'G' },
   { id: 'line', label: 'Linha', key: 'L' },
   { id: 'rect', label: 'Retângulo', key: 'U' },
+  { id: 'hand', label: 'Mão', key: 'H' },
 ];
 
 const isTyping = (target: EventTarget | null) =>
@@ -49,6 +50,8 @@ export function useShortcuts(editor: Editor): boolean {
       else if (key === '+' || key === '=') ui.zoomBy(1);
       else if (key === '-') ui.zoomBy(-1);
       else if (key === '0') ui.fit();
+      else if (key === '[') ui.setBrushSize(ui.brushSize - 1);
+      else if (key === ']') ui.setBrushSize(ui.brushSize + 1);
     };
     const release = (event: Event) => {
       if (event.type === 'blur' || (event as KeyboardEvent).key === ' ') setSpaceHeld(false);

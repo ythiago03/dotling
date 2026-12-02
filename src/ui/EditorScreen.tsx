@@ -7,10 +7,12 @@ import { downloadPng, downloadProject } from './download';
 import { LayersPanel } from './LayersPanel';
 import { NameInput } from './NameInput';
 import { PalettePanel } from './PalettePanel';
+import { PreviewPanel } from './PreviewPanel';
 import { openLibrary, repository, settled, track } from './session';
 import { useShortcuts } from './shortcuts';
 import { useUi } from './store';
 import { Toolbar } from './Toolbar';
+import { ToolOptions } from './ToolOptions';
 import { useEditor } from './useEditor';
 
 const SAVE_LABELS: Record<SaveState, string> = {
@@ -157,6 +159,7 @@ function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveS
       </header>
 
       <Toolbar editor={editor} />
+      <ToolOptions />
 
       <div className="stage">
         <CanvasView editor={editor} spaceHeld={spaceHeld} onBlocked={() => setBlocked(true)} />
@@ -189,6 +192,7 @@ function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveS
       </div>
 
       <aside className="side">
+        <PreviewPanel editor={editor} />
         <PalettePanel editor={editor} />
         <LayersPanel editor={editor} />
       </aside>
