@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { compositeLayers } from '../core/composite';
-import { brushStamp } from '../core/brush';
+import { brushStamp, mirrorX } from '../core/brush';
 import type { Editor, ToolId } from '../core/editor';
 import { screenToCell, type Point } from '../core/geometry';
 import { SIZE } from '../core/layer';
@@ -41,7 +41,7 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
 
     const draw = () => {
       frame = 0;
-      const { view, grid, stage, tool, brushSize } = useUi.getState();
+      const { view, grid, stage, tool, brushSize, symmetry } = useUi.getState();
       const { zoom, pan } = view;
       const dpr = window.devicePixelRatio || 1;
       const width = Math.round(stage.width * dpr);
@@ -84,6 +84,18 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
         }
       }
 
+      if (symmetry) {
+        const middle = pan.x + (SIZE / 2) * zoom;
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ffc53d';
+        ctx.setLineDash([8, 4]);
+        ctx.beginPath();
+        ctx.moveTo(middle, pan.y);
+        ctx.lineTo(middle, pan.y + side);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
       if (editor.selection !== outlined) {
         outlined = editor.selection;
         edges = outlined ? selectionEdges(outlined) : [];
@@ -106,15 +118,20 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
 
       // Contorno do pincel: traço escuro por fora e claro por dentro, visível em qualquer cor.
       if (hover.current && BRUSH_TOOLS.includes(tool)) {
-        const corner = brushStamp(hover.current, brushSize)[0];
-        const x = pan.x + corner.x * zoom;
-        const y = pan.y + corner.y * zoom;
-        const length = brushSize * zoom;
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = '#1e1a3c';
-        ctx.strokeRect(x - 0.5, y - 0.5, length + 1, length + 1);
-        ctx.strokeStyle = '#ffffff';
-        ctx.strokeRect(x + 0.5, y + 0.5, length - 1, length - 1);
+        const stamp = brushStamp(hover.current, brushSize);
+        const [first, last] = [stamp[0], stamp[stamp.length - 1]];
+        // No espelho, o canto esquerdo vem do reflexo do pixel mais à direita.
+        const corners = symmetry ? [first, { x: mirrorX(last).x, y: first.y }] : [first];
+        for (const corner of corners) {
+          const x = pan.x + corner.x * zoom;
+          const y = pan.y + corner.y * zoom;
+          const length = brushSize * zoom;
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = '#1e1a3c';
+          ctx.strokeRect(x - 0.5, y - 0.5, length + 1, length + 1);
+          ctx.strokeStyle = '#ffffff';
+          ctx.strokeRect(x + 0.5, y + 0.5, length - 1, length - 1);
+        }
       }
     };
     const schedule = () => void (frame ||= requestAnimationFrame(draw));
@@ -176,14 +193,15 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
     // Tira o foco de campos de texto para o nome ser gravado e os atalhos voltarem.
     (document.activeElement as HTMLElement | null)?.blur();
     event.currentTarget.setPointerCapture(event.pointerId);
-    const { tool, color, brushSize } = useUi.getState();
+    const { tool, color, brushSize, symmetry, lockAlpha } = useUi.getState();
+    const options = { size: brushSize, symmetry, lockAlpha };
     if (event.button === 1 || spaceHeld || tool === 'hand') {
       drag.current = { kind: 'pan', last: local(event) };
       setPanning(true);
     } else if (tool === 'eyedropper') {
       drag.current = { kind: 'pick' };
       pick(cell(event));
-    } else if (editor.pointerDown(cell(event), tool, color, { size: brushSize })) {
+    } else if (editor.pointerDown(cell(event), tool, color, options)) {
       drag.current = { kind: 'tool' };
     } else {
       onBlocked();

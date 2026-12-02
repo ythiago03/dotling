@@ -71,6 +71,7 @@ export function useShortcuts(editor: Editor): boolean {
         event.preventDefault();
         return editor.deleteSelection();
       }
+      if (key === 'h' && event.shiftKey) return editor.flipHorizontal();
       const tool = TOOLS.find((t) => t.key.toLowerCase() === key);
       if (tool) ui.setTool(tool.id);
       else if (key === '+' || key === '=') ui.zoomBy(1);

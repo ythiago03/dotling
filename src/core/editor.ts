@@ -1,7 +1,8 @@
-import { brushStamp } from './brush';
+import { brushStamp, mirrorX } from './brush';
 import { hexToRgba, rgbaToHex } from './color';
 import {
   addLayerCommand,
+  mergeDownCommand,
   moveLayerCommand,
   removeLayerCommand,
   setPropsCommand,
@@ -16,6 +17,7 @@ import { History, type Command } from './history';
 import { createLayer, getPixel, pixelOffset, type Layer, type Rgba } from './layer';
 import {
   contains,
+  flipSelectionX,
   maskFromPoints,
   rectSelection,
   selectAll,
@@ -23,7 +25,7 @@ import {
   type Selection,
 } from './selection';
 import { floodRegion } from './tools/fill';
-import { clearMasked, liftMasked, stampAt } from './transform';
+import { clearMasked, flipX, liftMasked, stampAt } from './transform';
 
 export type ToolId =
   | 'pencil'
@@ -40,9 +42,13 @@ export type ToolId =
 export interface ToolOptions {
   /** Lado do pincel quadrado, em pixels. */
   size: number;
+  /** Repete o traço do outro lado do eixo vertical central. */
+  symmetry: boolean;
+  /** Impede que lápis, balde e formas pintem onde é transparente. */
+  lockAlpha: boolean;
 }
 
-const DEFAULT_OPTIONS: ToolOptions = { size: 1 };
+const DEFAULT_OPTIONS: ToolOptions = { size: 1, symmetry: false, lockAlpha: false };
 
 const TRANSPARENT: Rgba = [0, 0, 0, 0];
 const SHAPES = { line: bresenhamLine, rect: rectOutline };
@@ -139,14 +145,17 @@ export class Editor {
     const recorder = new PixelRecorder(layer.id, layer.pixels);
     if (tool === 'fill') {
       if (!inBounds(point)) return true;
-      this.paintPoints(recorder, floodRegion(layer.pixels, point), color);
+      const seeds = options.symmetry ? [point, mirrorX(point)] : [point];
+      // As regiões são lidas antes de pintar, para uma não mudar a outra.
+      const region = seeds.flatMap((seed) => floodRegion(layer.pixels, seed));
+      this.paintPoints(recorder, region, color, options);
       this.commit(recorder.finish());
       return true;
     }
 
     const paint = tool === 'eraser' ? TRANSPARENT : color;
     this.stroke = { kind: 'free', recorder, color: paint, last: point, options };
-    this.paintPoints(recorder, this.cover([point], options), paint);
+    this.paintPoints(recorder, this.cover([point], options), paint, options);
     this.notify();
     return true;
   }
@@ -170,7 +179,8 @@ export class Editor {
     } else {
       if (point.x === stroke.last.x && point.y === stroke.last.y) return;
       const path = bresenhamLine(stroke.last, point);
-      this.paintPoints(stroke.recorder, this.cover(path, stroke.options), stroke.color);
+      const covered = this.cover(path, stroke.options);
+      this.paintPoints(stroke.recorder, covered, stroke.color, stroke.options);
       stroke.last = point;
     }
     this.notify();
@@ -194,7 +204,7 @@ export class Editor {
     }
     const layer = this.activeLayer;
     const recorder = new PixelRecorder(layer.id, layer.pixels);
-    this.paintPoints(recorder, this.preview?.points ?? [], stroke.color);
+    this.paintPoints(recorder, this.preview?.points ?? [], stroke.color, stroke.options);
     this.preview = null;
     this.commit(recorder.finish());
   }
@@ -261,6 +271,46 @@ export class Editor {
     clearMasked(after, selection.mask);
     const patch = diffPatch(layer.id, layer.pixels, after);
     if (patch) this.run(patch);
+  }
+
+  /** Espelha a seleção, se houver, ou a camada ativa inteira. */
+  flipHorizontal(): void {
+    this.finishPending();
+    const { selection, activeLayer: layer } = this;
+    if (!layer.visible) return;
+    const after = flipX(layer.pixels, selection?.mask, selection?.bounds);
+    const patch = diffPatch(layer.id, layer.pixels, after);
+    const flipped = selection && flipSelectionX(selection);
+    if (patch) this.run(this.withSelection(patch, selection, flipped));
+    else this.setSelection(flipped);
+  }
+
+  duplicateLayer(id: string): void {
+    this.finishPending();
+    const index = this.indexOf(id);
+    if (index < 0) return;
+    const source = this.doc.layers[index];
+    const copy = {
+      ...source,
+      id: crypto.randomUUID(),
+      name: `${source.name} cópia`,
+      pixels: source.pixels.slice(),
+    };
+    this.run(addLayerCommand(copy, index + 1, this.doc.activeLayerId));
+  }
+
+  /** Mesclar exige uma camada embaixo e as duas visíveis, para nada sumir sem aviso. */
+  canMergeDown(id: string): boolean {
+    const index = this.indexOf(id);
+    return index > 0 && this.doc.layers[index].visible && this.doc.layers[index - 1].visible;
+  }
+
+  mergeDown(id: string): void {
+    this.finishPending();
+    if (!this.canMergeDown(id)) return;
+    const index = this.indexOf(id);
+    const [lower, upper] = this.doc.layers.slice(index - 1, index + 1);
+    this.run(mergeDownCommand(upper, lower, index, this.doc.activeLayerId));
   }
 
   addLayer(): void {
@@ -348,20 +398,32 @@ export class Editor {
   }
 
   /** Pixels do canvas atingidos ao passar o pincel pelos pontos, sem repetição. */
-  private cover(points: Point[], { size }: ToolOptions): Point[] {
+  private cover(points: Point[], { size, symmetry }: ToolOptions): Point[] {
     const covered = new Map<number, Point>();
     for (const point of points) {
       for (const p of brushStamp(point, size)) {
-        if (inBounds(p)) covered.set(pixelOffset(p.x, p.y), p);
+        for (const q of symmetry ? [p, mirrorX(p)] : [p]) {
+          if (inBounds(q)) covered.set(pixelOffset(q.x, q.y), q);
+        }
       }
     }
     return [...covered.values()];
   }
 
-  private paintPoints(recorder: PixelRecorder, points: Point[], color: Rgba): void {
+  private paintPoints(
+    recorder: PixelRecorder,
+    points: Point[],
+    color: Rgba,
+    { lockAlpha }: ToolOptions,
+  ): void {
+    const { pixels } = this.activeLayer;
+    // A borracha é a única que continua agindo com a transparência travada.
+    const locked = lockAlpha && color !== TRANSPARENT;
     for (const p of points) {
       if (!inBounds(p) || (this.selection && !contains(this.selection, p))) continue;
-      recorder.paint(pixelOffset(p.x, p.y), color);
+      const offset = pixelOffset(p.x, p.y);
+      if (locked && pixels[offset + 3] === 0) continue;
+      recorder.paint(offset, color);
     }
   }
 

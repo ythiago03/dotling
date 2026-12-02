@@ -1,3 +1,4 @@
+import { compositeLayers } from '../composite';
 import type { Command } from '../history';
 import type { Layer } from '../layer';
 
@@ -51,4 +52,29 @@ export function setPropsCommand(
     if (layer.slot === undefined) delete layer.slot;
   };
   return { apply: write(after), revert: write(before) };
+}
+
+/** Junta `upper` na camada de baixo; `index` é a posição de `upper`. */
+export function mergeDownCommand(
+  upper: Layer,
+  lower: Layer,
+  index: number,
+  previousActive: string,
+): Command {
+  const original = { pixels: lower.pixels.slice(), opacity: lower.opacity };
+  const merged = compositeLayers([lower, upper]);
+  return {
+    apply(doc) {
+      lower.pixels.set(merged);
+      lower.opacity = 1;
+      doc.layers.splice(index, 1);
+      doc.activeLayerId = lower.id;
+    },
+    revert(doc) {
+      lower.pixels.set(original.pixels);
+      lower.opacity = original.opacity;
+      doc.layers.splice(index, 0, upper);
+      doc.activeLayerId = previousActive;
+    },
+  };
 }

@@ -17,12 +17,16 @@ interface UiState {
   color: string;
   grid: boolean;
   brushSize: number;
+  symmetry: boolean;
+  lockAlpha: boolean;
   view: View;
   stage: { width: number; height: number };
   setTool(tool: ToolId): void;
   setColor(color: string): void;
   toggleGrid(): void;
   setBrushSize(size: number): void;
+  toggleSymmetry(): void;
+  toggleLockAlpha(): void;
   setStage(width: number, height: number): void;
   fit(): void;
   /** Muda um nível de zoom mantendo `anchor` (padrão: centro) sobre o mesmo pixel. */
@@ -35,12 +39,16 @@ export const useUi = create<UiState>((set) => ({
   color: DEFAULT_PALETTE[0],
   grid: true,
   brushSize: 1,
+  symmetry: false,
+  lockAlpha: false,
   view: { zoom: 8, pan: { x: 0, y: 0 } },
   stage: { width: 0, height: 0 },
   setTool: (tool) => set({ tool }),
   setColor: (color) => set({ color }),
   toggleGrid: () => set((s) => ({ grid: !s.grid })),
   setBrushSize: (size) => set({ brushSize: Math.max(1, Math.min(MAX_BRUSH, size)) }),
+  toggleSymmetry: () => set((s) => ({ symmetry: !s.symmetry })),
+  toggleLockAlpha: () => set((s) => ({ lockAlpha: !s.lockAlpha })),
   setStage: (width, height) => set({ stage: { width, height } }),
   fit: () =>
     set(({ stage }) => {

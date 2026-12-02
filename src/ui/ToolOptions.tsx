@@ -1,6 +1,7 @@
 import { MAX_BRUSH } from '../core/brush';
 import type { Editor } from '../core/editor';
 import { BRUSH_TOOLS } from './CanvasView';
+import { PixelIcon } from './PixelIcon';
 import { paste, TOOLS } from './shortcuts';
 import { useUi } from './store';
 import { useEditor } from './useEditor';
@@ -11,7 +12,10 @@ export function ToolOptions({ editor }: { editor: Editor }) {
   const locked = !editor.activeLayer.visible;
   const tool = useUi((s) => s.tool);
   const brushSize = useUi((s) => s.brushSize);
-  const { setBrushSize } = useUi.getState();
+  const symmetry = useUi((s) => s.symmetry);
+  const lockAlpha = useUi((s) => s.lockAlpha);
+  const { setBrushSize, toggleSymmetry, toggleLockAlpha } = useUi.getState();
+  const paints = BRUSH_TOOLS.includes(tool) || tool === 'fill';
 
   return (
     <div className="tool-options" role="group" aria-label="Opções da ferramenta">
@@ -38,6 +42,32 @@ export function ToolOptions({ editor }: { editor: Editor }) {
           </button>
         </div>
       )}
+      {paints && (
+        <button className="toggle" aria-pressed={symmetry} onClick={toggleSymmetry}>
+          <PixelIcon name="symmetry" />
+          Simetria
+        </button>
+      )}
+      {paints && tool !== 'eraser' && (
+        <button
+          className="toggle"
+          aria-pressed={lockAlpha}
+          title="Pinta só onde a camada já tem cor"
+          onClick={toggleLockAlpha}
+        >
+          <PixelIcon name="lock" />
+          Travar transparência
+        </button>
+      )}
+      <button
+        className="toggle"
+        title={`Espelhar ${editor.selection ? 'a seleção' : 'a camada'} (Shift+H)`}
+        disabled={locked}
+        onClick={() => editor.flipHorizontal()}
+      >
+        <PixelIcon name="flip" />
+        Espelhar
+      </button>
       {(editor.selection || editor.hasClipboard) && (
         <div className="row selection-actions">
           {editor.selection && (

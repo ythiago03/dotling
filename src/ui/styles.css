@@ -358,6 +358,28 @@ dialog > * + * {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
+/* Opções ligadas ficam em amarelo, como a ferramenta escolhida. */
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  background: none;
+  border: 2px solid transparent;
+  border-radius: 3px;
+}
+.toggle:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+.toggle[aria-pressed='true'] {
+  background: var(--marigold);
+  border-color: var(--ink);
+}
+.toggle svg,
+.button svg {
+  width: 14px;
+  height: 14px;
+}
 /* Folga embaixo para a sombra dos botões. */
 .selection-actions {
   gap: 6px;

@@ -101,6 +101,21 @@ export function LayersPanel({ editor }: { editor: Editor }) {
           />
         </label>
         <div className="row">
+          <button className="button small" onClick={() => editor.duplicateLayer(active.id)}>
+            <PixelIcon name="duplicate" />
+            Duplicar
+          </button>
+          <button
+            className="button small"
+            title="Junta com a camada de baixo (as duas precisam estar visíveis)"
+            disabled={!editor.canMergeDown(active.id)}
+            onClick={() => editor.mergeDown(active.id)}
+          >
+            <PixelIcon name="merge" />
+            Mesclar abaixo
+          </button>
+        </div>
+        <div className="row">
           <button
             className="button small"
             disabled={index === layers.length - 1}
