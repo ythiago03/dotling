@@ -4,6 +4,7 @@ import { brushStamp } from '../core/brush';
 import type { Editor, ToolId } from '../core/editor';
 import { screenToCell, type Point } from '../core/geometry';
 import { SIZE } from '../core/layer';
+import { selectionEdges, type Edge, type Selection } from '../core/selection';
 import { useUi } from './store';
 
 type Drag = { kind: 'pan'; last: Point } | { kind: 'tool' } | { kind: 'pick' } | null;
@@ -34,6 +35,9 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
     const spriteCtx = sprite.getContext('2d')!;
     const image = spriteCtx.createImageData(SIZE, SIZE);
     let frame = 0;
+    // O contorno só é recalculado quando a seleção muda.
+    let outlined: Selection | null = null;
+    let edges: Edge[] = [];
 
     const draw = () => {
       frame = 0;
@@ -78,6 +82,26 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
           ctx.fillRect(pan.x + i * zoom, pan.y, 1, side);
           ctx.fillRect(pan.x, pan.y + i * zoom, side, 1);
         }
+      }
+
+      if (editor.selection !== outlined) {
+        outlined = editor.selection;
+        edges = outlined ? selectionEdges(outlined) : [];
+      }
+      if (edges.length) {
+        ctx.beginPath();
+        for (const [x1, y1, x2, y2] of edges) {
+          ctx.moveTo(pan.x + x1 * zoom, pan.y + y1 * zoom);
+          ctx.lineTo(pan.x + x2 * zoom, pan.y + y2 * zoom);
+        }
+        // Branco contínuo e tracejado escuro por cima: aparece sobre qualquer cor.
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = '#1e1a3c';
+        ctx.stroke();
+        ctx.setLineDash([]);
       }
 
       // Contorno do pincel: traço escuro por fora e claro por dentro, visível em qualquer cor.
@@ -198,7 +222,13 @@ export function CanvasView({ editor, spaceHeld, onBlocked }: Props) {
     <canvas
       ref={canvasRef}
       className={
-        panning ? 'surface panning' : spaceHeld || tool === 'hand' ? 'surface can-pan' : 'surface'
+        panning
+          ? 'surface panning'
+          : spaceHeld || tool === 'hand'
+            ? 'surface can-pan'
+            : tool === 'move'
+              ? 'surface can-move'
+              : 'surface'
       }
       aria-label={`Área de desenho de ${SIZE} por ${SIZE} pixels`}
       onPointerDown={onPointerDown}

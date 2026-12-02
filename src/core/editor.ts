@@ -7,16 +7,35 @@ import {
   setPropsCommand,
   type LayerProps,
 } from './commands/layerCommands';
-import { PixelRecorder } from './commands/pixelPatch';
+import { diffPatch, PixelRecorder } from './commands/pixelPatch';
 import { compositeLayers } from './composite';
 import type { CharacterDocument } from './document';
 import { createEmitter } from './events';
 import { bresenhamLine, inBounds, rectOutline, type Point } from './geometry';
 import { History, type Command } from './history';
 import { createLayer, getPixel, pixelOffset, type Layer, type Rgba } from './layer';
+import {
+  contains,
+  maskFromPoints,
+  rectSelection,
+  selectAll,
+  translate,
+  type Selection,
+} from './selection';
 import { floodRegion } from './tools/fill';
+import { clearMasked, liftMasked, stampAt } from './transform';
 
-export type ToolId = 'pencil' | 'eraser' | 'eyedropper' | 'fill' | 'line' | 'rect' | 'hand';
+export type ToolId =
+  | 'pencil'
+  | 'eraser'
+  | 'eyedropper'
+  | 'fill'
+  | 'line'
+  | 'rect'
+  | 'hand'
+  | 'move'
+  | 'select'
+  | 'wand';
 
 export interface ToolOptions {
   /** Lado do pincel quadrado, em pixels. */
@@ -30,7 +49,19 @@ const SHAPES = { line: bresenhamLine, rect: rectOutline };
 
 type Stroke =
   | { kind: 'free'; recorder: PixelRecorder; color: Rgba; last: Point; options: ToolOptions }
-  | { kind: 'shape'; shape: 'line' | 'rect'; color: Rgba; start: Point; options: ToolOptions };
+  | { kind: 'shape'; shape: 'line' | 'rect'; color: Rgba; start: Point; options: ToolOptions }
+  | { kind: 'select'; start: Point; dragged: boolean }
+  | {
+      kind: 'move';
+      layer: Layer;
+      original: Uint8ClampedArray;
+      /** A camada sem o que está sendo movido. */
+      base: Uint8ClampedArray;
+      lifted: Uint8ClampedArray;
+      start: Point;
+      offset: Point;
+      selection: Selection | null;
+    };
 
 export class Editor {
   /** Muda a cada atualização visível (inclusive no meio de um traço). */
@@ -40,6 +71,10 @@ export class Editor {
   /** Prévia de linha/retângulo, desenhada por cima até o ponteiro soltar. */
   preview: { points: Point[]; color: Rgba } | null = null;
 
+  /** Estado de edição: não é salvo no documento. */
+  selection: Selection | null = null;
+
+  private clipboard: { pixels: Uint8ClampedArray; selection: Selection } | null = null;
   private history = new History();
   private stroke: Stroke | null = null;
   private opacityBefore: { layer: Layer; opacity: number } | null = null;
@@ -51,6 +86,10 @@ export class Editor {
 
   get activeLayer(): Layer {
     return this.doc.layers.find((l) => l.id === this.doc.activeLayerId) ?? this.doc.layers[0];
+  }
+
+  get hasClipboard() {
+    return this.clipboard !== null;
   }
 
   get canUndo() {
@@ -72,7 +111,22 @@ export class Editor {
     if (tool === 'eyedropper' || tool === 'hand') return true;
     const options = { ...DEFAULT_OPTIONS, ...partial };
     const layer = this.activeLayer;
+    const inside = this.selection !== null && contains(this.selection, point);
+    if (tool === 'select' && !inside) {
+      this.stroke = { kind: 'select', start: point, dragged: false };
+      this.setSelection(null);
+      return true;
+    }
+    if (tool === 'wand') {
+      const region = inBounds(point) ? floodRegion(layer.pixels, point) : [];
+      this.setSelection(maskFromPoints(region));
+      return true;
+    }
     if (!layer.visible) return false;
+    if (tool === 'move' || tool === 'select') {
+      this.startMove(layer, point);
+      return true;
+    }
     const color = hexToRgba(hex);
 
     if (tool === 'line' || tool === 'rect') {
@@ -85,8 +139,7 @@ export class Editor {
     const recorder = new PixelRecorder(layer.id, layer.pixels);
     if (tool === 'fill') {
       if (!inBounds(point)) return true;
-      for (const p of floodRegion(layer.pixels, point))
-        recorder.paint(pixelOffset(p.x, p.y), color);
+      this.paintPoints(recorder, floodRegion(layer.pixels, point), color);
       this.commit(recorder.finish());
       return true;
     }
@@ -101,7 +154,17 @@ export class Editor {
   pointerMove(point: Point): void {
     const stroke = this.stroke;
     if (!stroke) return;
-    if (stroke.kind === 'shape') {
+    if (stroke.kind === 'select') {
+      if (!stroke.dragged && point.x === stroke.start.x && point.y === stroke.start.y) return;
+      stroke.dragged = true;
+      this.selection = rectSelection(stroke.start, point);
+    } else if (stroke.kind === 'move') {
+      const offset = { x: point.x - stroke.start.x, y: point.y - stroke.start.y };
+      stroke.offset = offset;
+      stroke.layer.pixels.set(stroke.base);
+      stampAt(stroke.layer.pixels, stroke.lifted, offset.x, offset.y);
+      this.selection = stroke.selection && translate(stroke.selection, offset.x, offset.y);
+    } else if (stroke.kind === 'shape') {
       const outline = SHAPES[stroke.shape](stroke.start, point);
       this.preview = { points: this.cover(outline, stroke.options), color: stroke.color };
     } else {
@@ -117,6 +180,14 @@ export class Editor {
     const stroke = this.stroke;
     if (!stroke) return;
     this.stroke = null;
+    if (stroke.kind === 'select') return;
+    if (stroke.kind === 'move') {
+      const { layer, original, offset, selection } = stroke;
+      if (!offset.x && !offset.y) return;
+      const patch = diffPatch(layer.id, original, layer.pixels);
+      this.commit(patch && this.withSelection(patch, selection, this.selection));
+      return;
+    }
     if (stroke.kind === 'free') {
       this.commit(stroke.recorder.finish());
       return;
@@ -143,6 +214,53 @@ export class Editor {
   redo(): void {
     this.finishPending();
     if (this.history.redo(this.doc)) this.touch();
+  }
+
+  selectAll(): void {
+    this.finishPending();
+    this.setSelection(selectAll());
+  }
+
+  deselect(): void {
+    this.finishPending();
+    this.setSelection(null);
+  }
+
+  copy(): void {
+    this.finishPending();
+    const { selection } = this;
+    if (!selection) return;
+    this.clipboard = { pixels: liftMasked(this.activeLayer.pixels, selection.mask), selection };
+    this.notify();
+  }
+
+  cut(): void {
+    if (!this.activeLayer.visible) return;
+    this.copy();
+    this.deleteSelection();
+  }
+
+  /** Cola numa camada nova acima da ativa, sem destruir pixels. */
+  paste(): boolean {
+    this.finishPending();
+    const { clipboard } = this;
+    if (!clipboard) return false;
+    const layer = createLayer('Colagem');
+    layer.pixels.set(clipboard.pixels);
+    const index = this.doc.layers.indexOf(this.activeLayer) + 1;
+    const add = addLayerCommand(layer, index, this.doc.activeLayerId);
+    this.run(this.withSelection(add, this.selection, clipboard.selection));
+    return true;
+  }
+
+  deleteSelection(): void {
+    this.finishPending();
+    const { selection, activeLayer: layer } = this;
+    if (!selection || !layer.visible) return;
+    const after = layer.pixels.slice();
+    clearMasked(after, selection.mask);
+    const patch = diffPatch(layer.id, layer.pixels, after);
+    if (patch) this.run(patch);
   }
 
   addLayer(): void {
@@ -241,7 +359,44 @@ export class Editor {
   }
 
   private paintPoints(recorder: PixelRecorder, points: Point[], color: Rgba): void {
-    for (const p of points) if (inBounds(p)) recorder.paint(pixelOffset(p.x, p.y), color);
+    for (const p of points) {
+      if (!inBounds(p) || (this.selection && !contains(this.selection, p))) continue;
+      recorder.paint(pixelOffset(p.x, p.y), color);
+    }
+  }
+
+  private startMove(layer: Layer, start: Point): void {
+    const { selection } = this;
+    const mask = selection?.mask ?? null;
+    const original = layer.pixels.slice();
+    const base = original.slice();
+    clearMasked(base, mask);
+    const lifted = liftMasked(original, mask);
+    const offset = { x: 0, y: 0 };
+    this.stroke = { kind: 'move', layer, original, base, lifted, start, offset, selection };
+  }
+
+  /** Faz desfazer e refazer levarem a seleção junto com os pixels. */
+  private withSelection(
+    command: Command,
+    before: Selection | null,
+    after: Selection | null,
+  ): Command {
+    return {
+      apply: (doc) => {
+        command.apply(doc);
+        this.selection = after;
+      },
+      revert: (doc) => {
+        command.revert(doc);
+        this.selection = before;
+      },
+    };
+  }
+
+  private setSelection(selection: Selection | null): void {
+    this.selection = selection;
+    this.notify();
   }
 
   private run(command: Command): void {

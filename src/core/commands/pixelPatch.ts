@@ -51,3 +51,21 @@ function pixelPatch(
     };
   return { apply: write(after), revert: write(before) };
 }
+
+/** Compara dois buffers inteiros e devolve o patch esparso, ou null se forem iguais. */
+export function diffPatch(
+  layerId: string,
+  before: Uint8ClampedArray,
+  after: Uint8ClampedArray,
+): Command | null {
+  const offsets: number[] = [];
+  const was: number[] = [];
+  const is: number[] = [];
+  for (let i = 0; i < before.length; i += 4) {
+    if ([0, 1, 2, 3].every((c) => before[i + c] === after[i + c])) continue;
+    offsets.push(i);
+    was.push(...before.subarray(i, i + 4));
+    is.push(...after.subarray(i, i + 4));
+  }
+  return offsets.length ? pixelPatch(layerId, offsets, was, is) : null;
+}

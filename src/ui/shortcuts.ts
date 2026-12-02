@@ -9,12 +9,20 @@ export const TOOLS: { id: ToolId; label: string; key: string }[] = [
   { id: 'fill', label: 'Balde', key: 'G' },
   { id: 'line', label: 'Linha', key: 'L' },
   { id: 'rect', label: 'Retângulo', key: 'U' },
+  { id: 'move', label: 'Mover', key: 'V' },
+  { id: 'select', label: 'Seleção', key: 'M' },
+  { id: 'wand', label: 'Varinha', key: 'W' },
   { id: 'hand', label: 'Mão', key: 'H' },
 ];
 
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   target.matches('textarea, select, input:not([type="range"], [type="color"], [type="checkbox"])');
+
+/** Colar leva direto à ferramenta Mover, para posicionar o que chegou. */
+export function paste(editor: Editor): void {
+  if (editor.paste()) useUi.getState().setTool('move');
+}
 
 /** Registra os atalhos do editor e devolve se a barra de espaço está pressionada. */
 export function useShortcuts(editor: Editor): boolean {
@@ -33,6 +41,19 @@ export function useShortcuts(editor: Editor): boolean {
         } else if (key === 'y') {
           event.preventDefault();
           editor.redo();
+        } else if (key === 'a') {
+          event.preventDefault();
+          editor.selectAll();
+        } else if (key === 'd') {
+          event.preventDefault();
+          editor.deselect();
+        } else if (key === 'c') {
+          editor.copy();
+        } else if (key === 'x') {
+          editor.cut();
+        } else if (key === 'v') {
+          event.preventDefault();
+          paste(editor);
         }
         return;
       }
@@ -44,6 +65,11 @@ export function useShortcuts(editor: Editor): boolean {
         event.preventDefault();
         setSpaceHeld(true);
         return;
+      }
+      if (key === 'escape') return editor.deselect();
+      if (key === 'delete' || key === 'backspace') {
+        event.preventDefault();
+        return editor.deleteSelection();
       }
       const tool = TOOLS.find((t) => t.key.toLowerCase() === key);
       if (tool) ui.setTool(tool.id);

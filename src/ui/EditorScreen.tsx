@@ -159,7 +159,7 @@ function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveS
       </header>
 
       <Toolbar editor={editor} />
-      <ToolOptions />
+      <ToolOptions editor={editor} />
 
       <div className="stage">
         <CanvasView editor={editor} spaceHeld={spaceHeld} onBlocked={() => setBlocked(true)} />

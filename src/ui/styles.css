@@ -358,6 +358,11 @@ dialog > * + * {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
+/* Folga embaixo para a sombra dos botões. */
+.selection-actions {
+  gap: 6px;
+  padding-bottom: 2px;
+}
 /* Mesmo palco da biblioteca: o personagem como ele será visto. */
 .preview {
   display: flex;
@@ -389,6 +394,9 @@ dialog > * + * {
   height: 100%;
   touch-action: none;
   cursor: crosshair;
+}
+.surface.can-move {
+  cursor: move;
 }
 .surface.can-pan {
   cursor: grab;
