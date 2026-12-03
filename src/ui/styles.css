@@ -197,7 +197,7 @@ input[type='range'] {
   font: 600 96px var(--display);
 }
 dialog {
-  max-width: 380px;
+  max-width: min(440px, calc(100% - 32px));
   padding: 22px;
   color: var(--ink);
   background: var(--paper);
@@ -252,6 +252,10 @@ dialog > * + * {
   align-items: center;
   color: var(--muted);
   font-size: 13px;
+}
+.save-state.dirty {
+  color: var(--ink);
+  font-weight: 700;
 }
 .save-state.error {
   color: var(--danger);
@@ -621,8 +625,14 @@ dialog > * + * {
     flex-wrap: wrap;
     gap: 10px;
   }
+  /* O nome ganha uma linha própria para não ser espremido entre os botões. */
   .title-field {
+    order: 4;
+    flex: 1 1 100%;
     max-width: none;
+  }
+  .save-button {
+    margin-left: auto;
   }
   .save-state {
     order: 5;

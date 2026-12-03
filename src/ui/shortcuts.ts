@@ -30,7 +30,8 @@ export function useShortcuts(editor: Editor): boolean {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isTyping(event.target)) return;
+      // Com uma confirmação aberta, o desenho não pode mudar por baixo dela.
+      if (isTyping(event.target) || document.querySelector('dialog[open]')) return;
       const key = event.key.toLowerCase();
       const ui = useUi.getState();
       if (event.ctrlKey || event.metaKey) {

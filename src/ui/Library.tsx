@@ -3,7 +3,7 @@ import { createDocument } from '../core/document';
 import { fromJSON } from '../core/serialization';
 import type { CharacterSummary } from '../persistence/repository';
 import { NameInput } from './NameInput';
-import { openCharacter, repository, settled } from './session';
+import { openCharacter, repository } from './session';
 
 const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -19,7 +19,6 @@ export function Library() {
   const run = useCallback(async (action?: () => Promise<unknown>) => {
     let failure = '';
     try {
-      await settled();
       await action?.();
     } catch (cause) {
       failure = cause instanceof Error ? cause.message : String(cause);

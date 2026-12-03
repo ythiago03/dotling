@@ -406,8 +406,8 @@ export class Editor {
   setActiveLayer(id: string): void {
     if (id === this.doc.activeLayerId || this.indexOf(id) < 0) return;
     this.finishPending();
+    // Escolher a camada não é uma alteração a salvar; vai junto na próxima gravação.
     this.doc.activeLayerId = id;
-    this.changes++;
     this.notify();
   }
 

@@ -1,15 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import { EditorScreen } from './ui/EditorScreen';
 import { Library } from './ui/Library';
-
-const subscribe = (listener: () => void) => {
-  window.addEventListener('hashchange', listener);
-  return () => window.removeEventListener('hashchange', listener);
-};
+import { currentRoute, subscribeRoute } from './ui/session';
 
 /** A URL é a rota: recarregar a página reabre o mesmo personagem. */
 export function App() {
-  const hash = useSyncExternalStore(subscribe, () => window.location.hash);
+  const hash = useSyncExternalStore(subscribeRoute, currentRoute);
   const id = /^#\/c\/(.+)$/.exec(hash)?.[1];
   return id ? <EditorScreen key={id} id={id} /> : <Library />;
 }

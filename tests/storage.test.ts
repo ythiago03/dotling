@@ -1,11 +1,10 @@
 import 'fake-indexeddb/auto';
 import { decode } from 'fast-png';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createDocument } from '../src/core/document';
 import { createLayer, setPixel } from '../src/core/layer';
 import { exportPng } from '../src/core/png';
 import { fromJSON, toJSON } from '../src/core/serialization';
-import { createAutosave } from '../src/persistence/autosave';
 import { createRepository } from '../src/persistence/repository';
 
 function sample() {
@@ -64,31 +63,5 @@ describe('repositório', () => {
     expect(await repo.load(doc.id)).toBeNull();
     expect((await repo.list()).map((c) => c.id)).toEqual([copy.id]);
     expect(await repo.hasThumbnail(doc.id)).toBe(false);
-  });
-});
-
-describe('autosave', () => {
-  it('agrupa mudanças, grava no flush e tenta de novo após falha', async () => {
-    vi.useFakeTimers();
-    let fail = false;
-    const save = vi.fn(async () => {
-      if (fail) throw new Error('cheio');
-    });
-    const states: string[] = [];
-    const auto = createAutosave(save, (s) => states.push(s), 1000);
-    auto.touch();
-    auto.touch();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(auto.dirty).toBe(false);
-    fail = true;
-    auto.touch();
-    await auto.flush();
-    expect(auto.dirty).toBe(true);
-    expect(states.at(-1)).toBe('error');
-    fail = false;
-    await auto.flush();
-    expect(auto.dirty).toBe(false);
-    vi.useRealTimers();
   });
 });

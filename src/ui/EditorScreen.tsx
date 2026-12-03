@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Editor } from '../core/editor';
 import { SIZE } from '../core/layer';
-import { createAutosave, type SaveState } from '../persistence/autosave';
+import { createManualSave, type SaveState } from '../persistence/manualSave';
 import { CanvasView } from './CanvasView';
+import { ConfirmDialog } from './ConfirmDialog';
 import { downloadPng, downloadProject } from './download';
 import { LayersPanel } from './LayersPanel';
 import { NameInput } from './NameInput';
 import { PalettePanel } from './PalettePanel';
 import { PreviewPanel } from './PreviewPanel';
-import { openLibrary, repository, settled, track } from './session';
+import { leaveTo, openLibrary, repository, setLeaveGuard } from './session';
 import { useShortcuts } from './shortcuts';
 import { useUi } from './store';
 import { Toolbar } from './Toolbar';
@@ -17,15 +18,18 @@ import { useEditor } from './useEditor';
 
 const SAVE_LABELS: Record<SaveState, string> = {
   saved: 'Salvo neste navegador',
-  pending: 'Salvando…',
+  dirty: 'Alterações não salvas',
   saving: 'Salvando…',
   error: 'Não foi possível salvar',
 };
 
 interface Session {
   editor: Editor;
-  autosave: ReturnType<typeof createAutosave>;
+  manual: ReturnType<typeof createManualSave>;
 }
+
+/** O que está esperando confirmação. */
+type Confirm = { kind: 'save' } | { kind: 'leave'; target: string } | null;
 
 export function EditorScreen({ id }: { id: string }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -36,7 +40,6 @@ export function EditorScreen({ id }: { id: string }) {
     let cancelled = false;
     let cleanup = () => {};
     (async () => {
-      await settled();
       const doc = await repository.load(id);
       if (cancelled) return;
       if (!doc) {
@@ -44,35 +47,24 @@ export function EditorScreen({ id }: { id: string }) {
         return;
       }
       const editor = new Editor(doc);
-      const autosave = createAutosave(() => repository.save(editor.doc), setSaveState);
+      const manual = createManualSave(() => repository.save(editor.doc), setSaveState);
       let seen = editor.changes;
       const unsubscribe = editor.subscribe(() => {
         if (editor.changes === seen) return;
         seen = editor.changes;
-        autosave.touch();
+        manual.touch();
       });
-      const flush = () => {
-        editor.finishPending();
-        track(autosave.flush());
-      };
-      const onHide = () => {
-        if (document.visibilityState === 'hidden') flush();
-      };
+      // Fechar ou recarregar a aba: o navegador mostra a própria confirmação.
       const onBeforeUnload = (event: BeforeUnloadEvent) => {
         editor.finishPending();
-        if (!autosave.dirty) return;
-        flush();
-        event.preventDefault();
+        if (manual.dirty) event.preventDefault();
       };
-      document.addEventListener('visibilitychange', onHide);
       window.addEventListener('beforeunload', onBeforeUnload);
       cleanup = () => {
-        flush();
         unsubscribe();
-        document.removeEventListener('visibilitychange', onHide);
         window.removeEventListener('beforeunload', onBeforeUnload);
       };
-      setSession({ editor, autosave });
+      setSession({ editor, manual });
     })().catch((error: Error) => {
       if (!cancelled) setProblem(error.message);
     });
@@ -96,7 +88,7 @@ export function EditorScreen({ id }: { id: string }) {
   return <Workspace {...session} saveState={saveState} />;
 }
 
-function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveState }) {
+function Workspace({ editor, manual, saveState }: Session & { saveState: SaveState }) {
   useEditor(editor);
   const spaceHeld = useShortcuts(editor);
   const zoom = useUi((s) => s.view.zoom);
@@ -109,11 +101,44 @@ function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveS
     setColor(editor.doc.palette[0] ?? useUi.getState().color);
   }, [editor, setColor]);
 
-  async function leave() {
+  const [confirm, setConfirm] = useState<Confirm>(null);
+
+  /** Fecha o que estiver pela metade (nome sendo digitado, traço) antes de decidir. */
+  const settle = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
     editor.finishPending();
-    await autosave.flush();
-    // Se a gravação falhou, ficar no editor evita perder o trabalho.
-    if (!autosave.dirty) openLibrary();
+  }, [editor]);
+
+  const askToSave = useCallback(() => {
+    settle();
+    if (manual.dirty) setConfirm({ kind: 'save' });
+  }, [manual, settle]);
+
+  useEffect(
+    () =>
+      setLeaveGuard((target) => {
+        settle();
+        if (!manual.dirty) return false;
+        setConfirm({ kind: 'leave', target });
+        return true;
+      }),
+    [manual, settle],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+      event.preventDefault();
+      if (!document.querySelector('dialog[open]')) askToSave();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [askToSave]);
+
+  async function saveAndLeave(target: string) {
+    setConfirm(null);
+    // Se a gravação falhar, ficar no editor evita perder o trabalho.
+    if (await manual.save()) leaveTo(target);
   }
 
   const exportAs = (action: () => void) => () => {
@@ -125,7 +150,7 @@ function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveS
   return (
     <main className="editor">
       <header className="editor-bar">
-        <button className="button" onClick={() => void leave()}>
+        <button className="button" onClick={openLibrary}>
           Biblioteca
         </button>
         <div className="title-field">
@@ -137,12 +162,15 @@ function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveS
         </div>
         <p className={`save-state ${saveState}`} role="status">
           {SAVE_LABELS[saveState]}
-          {saveState === 'error' && (
-            <button className="button small" onClick={() => void autosave.flush()}>
-              Tentar de novo
-            </button>
-          )}
         </p>
+        <button
+          className="button save-button"
+          title="Salvar (Ctrl+S)"
+          disabled={saveState === 'saved' || saveState === 'saving'}
+          onClick={askToSave}
+        >
+          Salvar
+        </button>
         <details className="menu" ref={menu}>
           <summary className="button primary">Exportar</summary>
           <div className="menu-items">
@@ -196,6 +224,46 @@ function Workspace({ editor, autosave, saveState }: Session & { saveState: SaveS
         <PalettePanel editor={editor} />
         <LayersPanel editor={editor} />
       </aside>
+
+      {confirm?.kind === 'save' && (
+        <ConfirmDialog
+          title="Salvar alterações?"
+          onCancel={() => setConfirm(null)}
+          actions={
+            <button
+              className="button primary"
+              onClick={() => {
+                setConfirm(null);
+                void manual.save();
+              }}
+            >
+              Salvar
+            </button>
+          }
+        >
+          A versão salva de “{editor.doc.name}” será substituída. Não é possível recuperar a
+          anterior.
+        </ConfirmDialog>
+      )}
+      {confirm?.kind === 'leave' && (
+        <ConfirmDialog
+          title="Sair sem salvar?"
+          onCancel={() => setConfirm(null)}
+          actions={
+            <>
+              <button className="button danger" onClick={() => leaveTo(confirm.target)}>
+                Sair sem salvar
+              </button>
+              <button className="button primary" onClick={() => void saveAndLeave(confirm.target)}>
+                Salvar e sair
+              </button>
+            </>
+          }
+        >
+          As alterações desde o último salvamento serão perdidas. “Salvar e sair” substitui a versão
+          salva.
+        </ConfirmDialog>
+      )}
     </main>
   );
 }
