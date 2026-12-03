@@ -53,6 +53,18 @@ const DEFAULT_OPTIONS: ToolOptions = { size: 1, symmetry: false, lockAlpha: fals
 const TRANSPARENT: Rgba = [0, 0, 0, 0];
 const SHAPES = { line: bresenhamLine, rect: rectOutline };
 
+/**
+ * Depois de movida, a seleção "flutua" sobre a camada: só o conteúdo dela é dela,
+ * e o que ficou por baixo não é levado junto no próximo arraste.
+ */
+interface Floating {
+  layerId: string;
+  base: Uint8ClampedArray;
+  lifted: Uint8ClampedArray;
+  /** A camada como ficou, para reconhecer o que mudou desde então. */
+  result: Uint8ClampedArray;
+}
+
 type Stroke =
   | { kind: 'free'; recorder: PixelRecorder; color: Rgba; last: Point; options: ToolOptions }
   | { kind: 'shape'; shape: 'line' | 'rect'; color: Rgba; start: Point; options: ToolOptions }
@@ -80,6 +92,8 @@ export class Editor {
   /** Estado de edição: não é salvo no documento. */
   selection: Selection | null = null;
 
+  /** Preso ao objeto da seleção, para desfazer e refazer recuperarem o estado certo. */
+  private floating = new WeakMap<Selection, Floating>();
   private clipboard: { pixels: Uint8ClampedArray; selection: Selection } | null = null;
   private history = new History();
   private stroke: Stroke | null = null;
@@ -195,6 +209,11 @@ export class Editor {
       const { layer, original, offset, selection } = stroke;
       if (!offset.x && !offset.y) return;
       const patch = diffPatch(layer.id, original, layer.pixels);
+      if (this.selection) {
+        const lifted = new Uint8ClampedArray(original.length);
+        stampAt(lifted, stroke.lifted, offset.x, offset.y);
+        this.float(this.selection, layer, stroke.base, lifted);
+      }
       this.commit(patch && this.withSelection(patch, selection, this.selection));
       return;
     }
@@ -240,7 +259,7 @@ export class Editor {
     this.finishPending();
     const { selection } = this;
     if (!selection) return;
-    this.clipboard = { pixels: liftMasked(this.activeLayer.pixels, selection.mask), selection };
+    this.clipboard = { pixels: this.split(this.activeLayer).lifted, selection };
     this.notify();
   }
 
@@ -259,7 +278,8 @@ export class Editor {
     layer.pixels.set(clipboard.pixels);
     const index = this.doc.layers.indexOf(this.activeLayer) + 1;
     const add = addLayerCommand(layer, index, this.doc.activeLayerId);
-    this.run(this.withSelection(add, this.selection, clipboard.selection));
+    // Objeto novo: a colagem não herda a flutuação da seleção copiada.
+    this.run(this.withSelection(add, this.selection, { ...clipboard.selection }));
     return true;
   }
 
@@ -267,10 +287,12 @@ export class Editor {
     this.finishPending();
     const { selection, activeLayer: layer } = this;
     if (!selection || !layer.visible) return;
-    const after = layer.pixels.slice();
-    clearMasked(after, selection.mask);
-    const patch = diffPatch(layer.id, layer.pixels, after);
-    if (patch) this.run(patch);
+    const { base } = this.split(layer);
+    const patch = diffPatch(layer.id, layer.pixels, base);
+    if (!patch) return;
+    const emptied = { ...selection };
+    this.float(emptied, layer, base, new Uint8ClampedArray(base.length));
+    this.run(this.withSelection(patch, selection, emptied));
   }
 
   /** Espelha a seleção, se houver, ou a camada ativa inteira. */
@@ -278,9 +300,18 @@ export class Editor {
     this.finishPending();
     const { selection, activeLayer: layer } = this;
     if (!layer.visible) return;
-    const after = flipX(layer.pixels, selection?.mask, selection?.bounds);
+    if (!selection) {
+      const patch = diffPatch(layer.id, layer.pixels, flipX(layer.pixels));
+      if (patch) this.run(patch);
+      return;
+    }
+    const { base, lifted } = this.split(layer);
+    const mirrored = flipX(lifted, selection.mask, selection.bounds);
+    const after = base.slice();
+    stampAt(after, mirrored, 0, 0);
+    const flipped = flipSelectionX(selection);
+    this.float(flipped, layer, base, mirrored);
     const patch = diffPatch(layer.id, layer.pixels, after);
-    const flipped = selection && flipSelectionX(selection);
     if (patch) this.run(this.withSelection(patch, selection, flipped));
     else this.setSelection(flipped);
   }
@@ -429,13 +460,41 @@ export class Editor {
 
   private startMove(layer: Layer, start: Point): void {
     const { selection } = this;
-    const mask = selection?.mask ?? null;
     const original = layer.pixels.slice();
-    const base = original.slice();
-    clearMasked(base, mask);
-    const lifted = liftMasked(original, mask);
+    const { base, lifted } = this.split(layer);
     const offset = { x: 0, y: 0 };
     this.stroke = { kind: 'move', layer, original, base, lifted, start, offset, selection };
+  }
+
+  /** Separa a camada entre o que pertence à seleção e o resto. Sem seleção, tudo pertence. */
+  private split(layer: Layer): Pick<Floating, 'base' | 'lifted'> {
+    const { selection } = this;
+    const floating = selection && this.floating.get(selection);
+    if (!selection || floating?.layerId !== layer.id) {
+      const base = layer.pixels.slice();
+      clearMasked(base, selection?.mask ?? null);
+      return { base, lifted: liftMasked(layer.pixels, selection?.mask ?? null) };
+    }
+    const base = floating.base.slice();
+    const lifted = floating.lifted.slice();
+    // O que mudou desde o último arraste: dentro da seleção vai junto, fora fica na camada.
+    for (let i = 0; i < layer.pixels.length; i += 4) {
+      if ([0, 1, 2, 3].every((c) => layer.pixels[i + c] === floating.result[i + c])) continue;
+      const target = selection.mask[i / 4] ? lifted : base;
+      target.set(layer.pixels.subarray(i, i + 4), i);
+    }
+    return { base, lifted };
+  }
+
+  private float(
+    selection: Selection,
+    layer: Layer,
+    base: Uint8ClampedArray,
+    lifted: Uint8ClampedArray,
+  ): void {
+    const result = base.slice();
+    stampAt(result, lifted, 0, 0);
+    this.floating.set(selection, { layerId: layer.id, base, lifted, result });
   }
 
   /** Faz desfazer e refazer levarem a seleção junto com os pixels. */
